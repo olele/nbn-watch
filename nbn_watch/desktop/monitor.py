@@ -66,6 +66,9 @@ def status_from(result: engine.CycleResult, settings: Settings, now: datetime) -
         nbn_co += " (their page lags; your modem is back on NBN)"
     rows.append(("🏢 NBN Co", nbn_co))
     details.append(f"NBN Co: {nbn_co}")
+    if result.nearby is not None:
+        rows.append(("🏘️ Neighbourhood", result.nearby.describe()))
+        details.append(f"Nearby: {result.nearby.describe()}")
     sp = result.speed
     if sp.last_connection and sp.history.get(sp.last_connection) and sp.last_run:
         value = f"⬇️ {sp.history[sp.last_connection][-1]:.1f} Mbps at {sp.last_run:%H:%M}"

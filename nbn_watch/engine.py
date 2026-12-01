@@ -97,6 +97,7 @@ class CycleResult:
     speed: SpeedState
     alerts_sent: int = 0
     alerts_failed: int = 0
+    nearby: community.Nearby | None = None
 
     @property
     def level(self) -> str:
@@ -249,7 +250,19 @@ def run_cycle(
     speed = SpeedState.load(speed_cfg.state_file)
     result = CycleResult(status, obs, speed)
 
+    # --- neighbourhood (public data only; read before alerts so they can mention it) ---
+    if cfg.community_url:
+        result.nearby = community.neighbourhood(
+            cfg.community_url,
+            home / "community_state.json",
+            cfg.loc_id,
+            now,
+            me_reported_down=cfg.community and result.level in ("mobile", "down"),
+        )
+
     def deliver(title: str, message: str, icons: str, silent: bool = False) -> bool:
+        if result.nearby is not None and icons.startswith("down"):
+            message += f"\n🏘️ Nearby: {result.nearby.describe()}"
         ok = notifier.send(title, message, icons=icons, silent=silent) if notifier.enabled else True
         if ok:
             result.alerts_sent += int(notifier.enabled)

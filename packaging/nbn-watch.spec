@@ -21,7 +21,7 @@ if sys.platform == "darwin":
         coll,
         name="NBN Watch.app",
         bundle_identifier="au.nbnwatch.app",
-        info_plist={"LSUIElement": True, "CFBundleShortVersionString": "0.3.0"},  # menu-bar only
+        info_plist={"LSUIElement": True, "CFBundleShortVersionString": "0.3.1"},  # menu-bar only
     )
 else:
     exe = EXE(

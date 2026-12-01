@@ -31,6 +31,8 @@ REPORT_VERSION = 1
 ZONE_TTL = timedelta(days=7)
 SPEED_MAX_AGE = timedelta(minutes=60)
 GRID_DEG = 0.01  # ~1 km
+NEARBY_KM = 3.0
+OPEN_MAX_AGE = timedelta(days=30)  # an official outage left open longer is a stale record
 
 
 def grid_centre(value: float) -> float:
@@ -161,6 +163,118 @@ def build_report(
     return report
 
 
+@dataclass(frozen=True)
+class Nearby:
+    """Problems around this home, from public data only (nothing is sent)."""
+
+    homes: int = 0  # other homes within NEARBY_KM with an NBN problem now
+    suburbs: tuple[str, ...] = ()
+    official: tuple[str, ...] = ()  # sources with an open official outage for our postcode
+
+    def describe(self) -> str:
+        parts = []
+        if self.homes:
+            where = f" ({', '.join(self.suburbs)})" if self.suburbs else ""
+            parts.append(f"⚠️ {self.homes} other home{'s' if self.homes > 1 else ''} nearby{where}")
+        if self.official:
+            parts.append(f"📋 open official outage ({', '.join(self.official)})")
+        return " · ".join(parts) or "✅ no other problems reported nearby"
+
+
+def _km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    dy = (lat2 - lat1) * 111.0
+    dx = (lng2 - lng1) * 111.0 * math.cos(math.radians((lat1 + lat2) / 2))
+    return math.hypot(dx, dy)
+
+
+def _when(v: object) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+
+
+def nearby_from(
+    alerts: list[dict[str, Any]],
+    official: list[dict[str, Any]],
+    zone: nbn_api.Zone,
+    now: datetime,
+    *,
+    me_reported_down: bool,
+) -> Nearby:
+    homes, suburbs = 0, []
+    if zone.lat is not None and zone.lng is not None:
+        mine = (grid_centre(zone.lat), grid_centre(zone.lng))
+        for a in alerts:
+            try:
+                lat, lng, n = float(a["lat"]), float(a["lng"]), int(a.get("devices") or 0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if me_reported_down and (round(lat, 3), round(lng, 3)) == mine:
+                n -= 1  # that cell counts this home too
+            if n > 0 and _km(zone.lat, zone.lng, lat, lng) <= NEARBY_KM:
+                homes += n
+                sub = str(a.get("suburb") or "").strip()
+                if sub and sub not in suburbs:
+                    suburbs.append(sub)
+    sources = []
+    utc_now = now.astimezone(UTC)
+    for o in official:
+        start = _when(o.get("start_at"))
+        open_ = o.get("end_at") is None and o.get("duration_h") is None
+        if not (open_ and start and utc_now - start < OPEN_MAX_AGE):
+            continue
+        if zone.postcode and zone.postcode in (o.get("postcodes") or []):
+            name = {"nbnco": "NBN Co", "tpg": "TPG", "abb": "Aussie BB"}.get(
+                str(o.get("source")), "register"
+            )
+            if name not in sources:
+                sources.append(name)
+    return Nearby(homes, tuple(suburbs[:3]), tuple(sources))
+
+
+def neighbourhood(
+    base_url: str, state_file: Path, loc_id: str, now: datetime, *, me_reported_down: bool
+) -> Nearby | None:
+    """Read public community alerts and official outages around this home. Never raises."""
+    try:
+        state = CommunityState.load(state_file)
+        if _refresh_zone(state, loc_id, now):
+            state.save(state_file)
+        if state.zone is None:
+            return None
+        base = base_url.rstrip("/")
+        alerts = niquests.get(f"{base}/api/alerts", timeout=15)
+        alerts.raise_for_status()
+        official: list[dict[str, Any]] = []
+        try:
+            r = niquests.get(f"{base}/api/official?days=30", timeout=15)
+            r.raise_for_status()
+            official = r.json().get("outages") or []
+        except niquests.RequestException as e:
+            print(f"official outages unavailable: {redact(e)}", file=sys.stderr)
+        return nearby_from(
+            alerts.json().get("alerts") or [],
+            official,
+            state.zone,
+            now,
+            me_reported_down=me_reported_down,
+        )
+    except Exception as e:  # noqa: BLE001 - the neighbourhood view must never break monitoring
+        print(f"neighbourhood check failed: {type(e).__name__}: {redact(e)}", file=sys.stderr)
+        return None
+
+
+def _refresh_zone(state: CommunityState, loc_id: str, now: datetime) -> bool:
+    stale = state.zone_checked is None or now - state.zone_checked > ZONE_TTL
+    if state.zone is None or stale:
+        z = nbn_api.zone(loc_id)
+        if z is not None:
+            state.zone, state.zone_checked = z, now
+            return True
+    return False
+
+
 def send_report(base_url: str, report: dict[str, Any]) -> bool:
     try:
         niquests.post(
@@ -187,11 +301,7 @@ def report_cycle(
     try:
         ensure_device_id(state_file)
         state = CommunityState.load(state_file)
-        stale = state.zone_checked is None or now - state.zone_checked > ZONE_TTL
-        if state.zone is None or stale:
-            z = nbn_api.zone(loc_id)
-            if z is not None:
-                state.zone, state.zone_checked = z, now
+        _refresh_zone(state, loc_id, now)
         report = build_report(
             state, status, router, speed, now, watch_loc_id=loc_id if recovery_watch else None
         )

@@ -183,6 +183,7 @@ class TestCommunity:
         with (
             patch.object(nbn_api, "zone", return_value=zone),
             patch.object(community.niquests, "post", return_value=MagicMock()) as post,
+            patch.object(community.niquests, "get", side_effect=niquests.ConnectionError("x")),
         ):
             run(cfg, tmp_path, Recorder(), "UNPLANNED_INPROGRESS")
         body = post.call_args.kwargs["json"]
@@ -263,3 +264,84 @@ class TestSpeedtest:
         with patch.object(speedtest, "run_speedtest") as run_:
             speedtest.run_for_connection(mobile)
         assert run_.call_args.args == (speedtest.SIZE_MOBILE if mobile else speedtest.SIZE_NBN)
+
+
+class TestNeighbourhood:
+    ZONE = nbn_api.Zone("CSA300000000459", "Kew", "HFC", "VIC", "3101", -37.80123, 145.03789)
+
+    def alerts(self) -> list[dict[str, object]]:
+        return [
+            {"lat": -37.805, "lng": 145.035, "suburb": "Kew", "devices": 2},  # my cell
+            {"lat": -37.815, "lng": 145.025, "suburb": "Hawthorn", "devices": 1},  # ~2 km
+            {"lat": -37.900, "lng": 145.200, "suburb": "Far", "devices": 9},  # >3 km
+            {"lat": "x", "lng": 1},
+        ]
+
+    def official(self) -> list[dict[str, object]]:
+        recent = (NOW - timedelta(hours=2)).astimezone().isoformat()
+        return [
+            {"source": "nbnco", "start_at": recent, "end_at": None, "duration_h": None,
+             "postcodes": ["3101"]},
+            {"source": "tpg", "start_at": recent, "end_at": recent, "postcodes": ["3101"]},
+            {"source": "abb", "start_at": "2026-01-01T00:00:00Z", "end_at": None,
+             "duration_h": None, "postcodes": ["3101"]},  # stale record
+            {"source": "nbnco", "start_at": recent, "end_at": None, "postcodes": ["3000"]},
+        ]  # fmt: skip
+
+    def test_counts_others_not_me(self) -> None:
+        n = community.nearby_from(
+            self.alerts(), self.official(), self.ZONE, NOW, me_reported_down=True
+        )
+        assert (n.homes, n.suburbs, n.official) == (2, ("Kew", "Hawthorn"), ("NBN Co",))
+        assert (
+            n.describe()
+            == "⚠️ 2 other homes nearby (Kew, Hawthorn) · 📋 open official outage (NBN Co)"
+        )
+        n = community.nearby_from(self.alerts(), [], self.ZONE, NOW, me_reported_down=False)
+        assert n.homes == 3
+        assert community.Nearby().describe() == "✅ no other problems reported nearby"
+        assert community.Nearby(1, ("Kew",)).describe() == "⚠️ 1 other home nearby (Kew)"
+        no_pos = nbn_api.Zone("CSA1", postcode="3101")
+        assert (
+            community.nearby_from(self.alerts(), [], no_pos, NOW, me_reported_down=False).homes == 0
+        )
+
+    def test_cycle_shows_and_alerts(self, tmp_path: Path) -> None:
+        def get(url: str, **_: object) -> MagicMock:
+            m = MagicMock()
+            m.json.return_value = (
+                {"outages": self.official()} if "official" in url else {"alerts": self.alerts()}
+            )
+            return m
+
+        cfg = engine.Config(
+            loc_id="LOC000000000042", community=False, community_url="https://srv", speedtest=False
+        )
+        with (
+            patch.object(nbn_api, "zone", return_value=self.ZONE),
+            patch.object(community.niquests, "get", side_effect=get),
+        ):
+            first = run(cfg, tmp_path, Recorder(), "NO_OUTAGE")
+            n = Recorder()
+            r = run(cfg, tmp_path, n, "UNPLANNED_INPROGRESS")
+        assert first.nearby is not None and r.nearby is not None and r.nearby.homes == 3
+        assert "🏘️ Nearby: ⚠️ 3 other homes nearby" in n.sent[-1][1]  # type: ignore[attr-defined]
+
+    def test_failures_never_break(self, tmp_path: Path) -> None:
+        with patch.object(nbn_api, "zone", return_value=None):
+            assert community.neighbourhood("https://srv", tmp_path / "c.json", "L", NOW,
+                                           me_reported_down=False) is None  # fmt: skip
+        bad = MagicMock()
+        bad.json.return_value = {"alerts": []}
+        with (
+            patch.object(nbn_api, "zone", return_value=self.ZONE),
+            patch.object(
+                community.niquests, "get", side_effect=[bad, niquests.ConnectionError("x")]
+            ),
+        ):
+            n = community.neighbourhood("https://srv", tmp_path / "c.json", "L", NOW,
+                                        me_reported_down=False)  # fmt: skip
+        assert n == community.Nearby()
+        with patch.object(community.niquests, "get", side_effect=niquests.ConnectionError("x")):
+            assert community.neighbourhood("https://srv", tmp_path / "c.json", "L", NOW,
+                                           me_reported_down=False) is None  # fmt: skip

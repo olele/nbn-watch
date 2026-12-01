@@ -1,6 +1,6 @@
 [project]
 name = "nbn-watch"
-version = "0.3.0"
+version = "0.3.1"
 description = "Know the moment your NBN drops: router-level outage detection, 4G-backup tracking, Telegram alerts and a community outage map."
 readme = "README.md"
 license = "MIT"
