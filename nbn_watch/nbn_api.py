@@ -80,7 +80,7 @@ class AddressMatch:
     address: str
 
 
-def _get(session: niquests.Session | None, url: str, timeout: float = 10) -> Any:
+def _get(session: niquests.Session | None, url: str, timeout: float = 20) -> Any:
     s = session or niquests.Session()
     try:
         resp = s.get(url, headers=HEADERS, timeout=timeout)
