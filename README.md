@@ -34,8 +34,9 @@ with real recovery times.
 |---|---|
 | Optus Smart Modem / Ultra WiFi Modem (Arcadyan HGW) | ✅ supported |
 | Telstra Smart Modem Gen 2 (Technicolor DJA0231) | 🧪 experimental — please test |
+| TP-Link Archer / VR (the web-UI login) | 🧪 experimental — please test |
 | Telstra Smart Modem Gen 3 / 4 | 🔜 recognised, needs a diagnostic capture |
-| TP-Link, Netgear, ASUS, Nest/Google Wifi, … | 🔜 [help add yours](CONTRIBUTING.md) |
+| Netgear, ASUS, Nest/Google Wifi, TP-Link Deco, … | 🔜 [help add yours](CONTRIBUTING.md) |
 
 No supported modem? NBN Watch still works using NBN Co's status, speed tests
 and the community map — and the app can send a **diagnostic capture** so support
@@ -102,6 +103,9 @@ updates), `packaging/` (PyInstaller, AppImage, .deb, Omarchy widget).
   desktop app.
 - Telstra Gen 2 login: SRP variant reverse-engineered by
   **[hatdz/telstra-smart-modem](https://github.com/hatdz/telstra-smart-modem)** (MIT).
+- TP-Link Archer login (RSA + AES over the LuCI web UI): implemented clean-room
+  from public descriptions of the protocol; no code from GPL projects was reused.
+  The crypto is pure Python (`nbn_watch/routers/_crypto.py`), with no new deps.
 - Maps: [MapLibre](https://maplibre.org) and [OpenFreeMap](https://openfreemap.org),
   © OpenMapTiles, data © OpenStreetMap contributors.
 

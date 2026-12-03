@@ -102,6 +102,7 @@ class Driver:
     experimental: ClassVar[bool] = False  # not yet confirmed on a real modem
     has_log: ClassVar[bool] = False  # can report past failover times
     default_user: ClassVar[str] = "admin"
+    default_passwords: ClassVar[tuple[str, ...]] = ()  # tried when the user sets none
     password_hint: ClassVar[str] = ""
 
     def matches(self, fp: Fingerprint) -> bool:

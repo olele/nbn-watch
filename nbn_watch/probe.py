@@ -434,7 +434,7 @@ def test_login(host: str, user: str, password: str, family: str | None) -> Login
             "unsupported",
             "This modem isn't supported yet. Send a diagnostic capture and we'll add it.",
         )
-    if not password:
+    if not password and not driver.default_passwords:
         return LoginResult("bad_password", "Enter the modem's admin password.")
     try:
         reading = driver.read(host, user or driver.default_user, password)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from datetime import datetime, timedelta
@@ -20,11 +21,13 @@ from nbn_watch.routers import (
     RouterLive,
     RouterReading,
     UnreachableError,
+    _crypto,
     driver_by_id,
     driver_for,
     known_name,
     optus_hgw,
     telstra_gen2,
+    tplink_archer,
 )
 from nbn_watch.util import redact
 
@@ -441,6 +444,128 @@ class TestCapture:
             "password",
         ] and "xxxxxxxx" not in json.dumps(cap)
         assert report.kept == 1
+
+
+class TestCrypto:
+    def test_aes_fips197(self) -> None:
+        key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+        pt = bytes.fromhex("00112233445566778899aabbccddeeff")
+        ct = _crypto.aes128_encrypt_block(pt, key)
+        assert ct.hex() == "69c4e0d86a7b0430d8cdb78070b4c55a"
+        assert _crypto.aes128_decrypt_block(ct, key) == pt
+
+    def test_cbc_and_rsa_roundtrip(self) -> None:
+        key, iv = b"0123456789abcdef", b"fedcba9876543210"
+        for msg in (b"", b"operation=login&x=1", b"y" * 16):
+            enc = _crypto.aes_cbc_encrypt(msg, key, iv)
+            assert len(enc) % 16 == 0 and _crypto.aes_cbc_decrypt(enc, key, iv) == msg
+        with pytest.raises(ValueError):
+            _crypto.aes_cbc_decrypt(b"short", key, iv)
+        # a toy but valid keypair: strip PKCS#1 v1.5 padding after decrypting
+        p, q, e = 0xF7E75FDC469067FFDC4E847C51F452DF, 0xE85CED54AF57E53E092113E62F436F4F, 0x10001
+        n, d = p * q, pow(e, -1, (p - 1) * (q - 1))
+        hexct = _crypto.rsa_pkcs1_encrypt(b"admin", n, e)
+        block = pow(int(hexct, 16), d, n).to_bytes((n.bit_length() + 7) // 8, "big")
+        assert block[:2] == b"\x00\x02" and block[block.index(0, 2) + 1 :] == b"admin"
+        with pytest.raises(ValueError):
+            _crypto.rsa_pkcs1_encrypt(b"x" * 999, n, e)
+
+
+class TestTpLink:
+    # moduli are the right byte length (not real primes); the mock never decrypts them.
+    N1024 = "c" + "f" * 255  # 256 hex chars -> 1024-bit -> classic AES scheme
+    N2048 = "d" + "f" * 511  # 512 hex chars -> 2048-bit -> RSA-only scheme
+    E = "010001"
+
+    def test_parse_keys_and_status(self) -> None:
+        assert tplink_archer.parse_keys({"data": {"password": ["ff", "03"]}}) == (255, 3)
+        with pytest.raises(RouterError):
+            tplink_archer.parse_keys({"data": {}})
+        up = tplink_archer.parse_status({"internet_status": "connected", "conn_type": "pppoe"})
+        assert up is not None and up.nbn_connected and up.connection_type == "NBN (PPPoE)"
+        down = tplink_archer.parse_status({"internet_status": "disconnected"})
+        assert down is not None and not down.nbn_connected and not down.on_mobile
+        ip_only = tplink_archer.parse_status({"wan_ipv4_ipaddr": "203.0.113.5"})
+        assert ip_only is not None and ip_only.nbn_connected
+        assert tplink_archer.parse_status({"wan_ipv4_ipaddr": "0.0.0.0"}).nbn_connected is False
+        assert tplink_archer.parse_status({}) is None
+
+    def test_matches_and_registry(self) -> None:
+        d = tplink_archer.TpLinkArcher()
+        assert d.matches(Fingerprint(title="TP-Link Archer AX55"))
+        assert d.matches(Fingerprint(html="<script src='/cgi-bin/luci'></script> archer"))
+        assert not d.matches(Fingerprint(title="TP-Link Deco X20"))
+        assert not d.matches(Fingerprint(title="Netgear"))
+        assert driver_by_id("tplink_archer") is d or isinstance(
+            driver_by_id("tplink_archer"), tplink_archer.TpLinkArcher
+        )
+        assert known_name(Fingerprint(title="TP-Link Deco X20")) == "TP-Link Deco mesh"
+
+    def _session(self, modulus: str, *, reject_logins: int = 0) -> MagicMock:
+        """A modem whose first ``reject_logins`` login attempts fail (RSA-only scheme).
+
+        The password reaches the modem RSA-encrypted, so the mock can't inspect it;
+        it rejects by attempt count instead, which exercises the fallback loop.
+        """
+        key = iv = b"0123456789abcdef"  # _rand_hex is patched to this
+        aes_scheme = len(modulus) <= 256
+        attempts = [0]
+
+        def enc(obj: object) -> str:
+            raw = _crypto.aes_cbc_encrypt(json.dumps(obj).encode(), key, iv)
+            return json.dumps({"data": base64.b64encode(raw).decode()})
+
+        status = {"internet_status": "connected", "wan_ipv4_ipaddr": "203.0.113.9",
+                  "conn_type": "pppoe"}  # fmt: skip
+
+        def post(url: str, data=None, params=None, **k):  # type: ignore[no-untyped-def]
+            if "form=keys" in url:
+                return resp(data={"data": {"password": [modulus, self.E]}})
+            if "form=auth" in url:
+                return resp(data={"data": {"seq": 100, "key": [self.N1024, self.E]}})
+            if "form=login" in url:
+                attempts[0] += 1
+                if attempts[0] <= reject_logins:
+                    return resp(data={"success": False, "data": {"errorcode": "login failed"}})
+                ok = {"success": True, "data": {"stok": "STOK"}}
+                return resp(text=enc(ok)) if aes_scheme else resp(data=ok)
+            if "/admin/status" in url or "form=logout" in url:
+                return (
+                    resp(text=enc({"data": status})) if aes_scheme else resp(data={"data": status})
+                )
+            return resp(data={})
+
+        s = MagicMock()
+        s.post.side_effect = post
+        return s
+
+    def test_read_rsa_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(tplink_archer, "_rand_hex", lambda n: "0123456789abcdef")
+        reading = tplink_archer.TpLinkArcher().read("h", "admin", "pw", self._session(self.N2048))
+        assert reading.live is not None and reading.live.nbn_connected
+
+    def test_read_aes_scheme(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(tplink_archer, "_rand_hex", lambda n: "0123456789abcdef")
+        reading = tplink_archer.TpLinkArcher().read("h", "admin", "pw", self._session(self.N1024))
+        assert reading.live is not None and reading.live.connection_type == "NBN (PPPoE)"
+
+    def test_default_password_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(tplink_archer, "_rand_hex", lambda n: "0123456789abcdef")
+        # the user's own password is rejected; the "admin" default is then tried and works
+        reading = tplink_archer.TpLinkArcher().read(
+            "h", "admin", "wrongpass", self._session(self.N2048, reject_logins=1)
+        )
+        assert reading.live is not None and reading.live.nbn_connected
+
+    def test_errors(self) -> None:
+        with pytest.raises(LoginError):  # every candidate rejected
+            tplink_archer.TpLinkArcher().read(
+                "h", "admin", "pw", self._session(self.N2048, reject_logins=9)
+            )
+        s = MagicMock()
+        s.post.side_effect = niquests.ConnectionError("x")
+        with pytest.raises(UnreachableError):
+            tplink_archer.TpLinkArcher().read("h", "admin", "pw", s)
 
 
 def test_lint_guard() -> None:

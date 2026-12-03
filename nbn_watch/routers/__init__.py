@@ -16,14 +16,15 @@ from .base import (
 )
 from .optus_hgw import OptusHgw
 from .telstra_gen2 import TelstraGen2
+from .tplink_archer import TpLinkArcher
 
-DRIVERS: list[Driver] = [OptusHgw(), TelstraGen2()]
+DRIVERS: list[Driver] = [OptusHgw(), TelstraGen2(), TpLinkArcher()]
 
 # Modems we can recognise but not read yet: the app asks for a diagnostic
 # capture so a driver can be written (by a contributor or the AI pipeline).
 KNOWN_UNSUPPORTED: list[tuple[str, tuple[str, ...]]] = [
     ("Telstra Smart Modem Gen 3/4", ("telstra smart modem", "arcadyan", "lh1000")),
-    ("TP-Link (NBN) router", ("tp-link", "archer", "deco")),
+    ("TP-Link Deco mesh", ("deco",)),  # app/cloud only; the Archer driver skips it
     ("Netgear router", ("netgear",)),
     ("Google / Nest Wifi", ("nest wifi", "onhub", "google wifi")),
     ("ASUS router", ("asus", "asuswrt")),
