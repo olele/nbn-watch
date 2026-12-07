@@ -17,8 +17,9 @@ from .base import (
 from .optus_hgw import OptusHgw
 from .telstra_gen2 import TelstraGen2
 from .tplink_archer import TpLinkArcher
+from .tplink_vr import TpLinkVr
 
-DRIVERS: list[Driver] = [OptusHgw(), TelstraGen2(), TpLinkArcher()]
+DRIVERS: list[Driver] = [OptusHgw(), TelstraGen2(), TpLinkArcher(), TpLinkVr()]
 
 # Modems we can recognise but not read yet: the app asks for a diagnostic
 # capture so a driver can be written (by a contributor or the AI pipeline).

@@ -28,6 +28,7 @@ from nbn_watch.routers import (
     optus_hgw,
     telstra_gen2,
     tplink_archer,
+    tplink_vr,
 )
 from nbn_watch.util import redact
 
@@ -566,6 +567,113 @@ class TestTpLink:
         s.post.side_effect = niquests.ConnectionError("x")
         with pytest.raises(UnreachableError):
             tplink_archer.TpLinkArcher().read("h", "admin", "pw", s)
+
+
+class TestTpLinkVr:
+    """The /cgi data-model gateways (Archer VR1600v etc.), from a real capture (issue #2)."""
+
+    # the WAN_PPP_CONN read exactly as an Archer VR1600v returned it (sanitised capture)
+    PPP_CONNECTED = (
+        "[2,1,1,0,0,0]0\n"
+        "enable=1\n"
+        "connectionStatus=Connected\n"
+        "connectionType=IP_Routed\n"
+        "defaultGateway=10.20.22.51\n"
+        "name=ewan_pppoe\n"
+        "uptime=707071\n"
+        "lastConnectionError=ERROR_NONE\n"
+        "externalIPAddress=203.0.113.1\n"
+        "[token]\n"
+        "transportType=PPPoE\n"
+        "[error]0"
+    )
+    # DSL down, USB 4G backup carrying traffic
+    ON_MOBILE = (
+        "[2,1,1,0,0,0]0\n"
+        "enable=1\n"
+        "connectionStatus=Disconnected\n"
+        "name=ewan_pppoe\n"
+        "lastConnectionError=ERROR_PPP_AUTH\n"
+        "[3,1,1,0,0,0]1\n"
+        "enable=1\n"
+        "connectionStatus=Connected\n"
+        "name=dhcp_USB_4G\n"
+        "externalIPAddress=100.64.0.5\n"
+        "lastConnectionError=ERROR_NONE\n"
+        "[error]0"
+    )
+    N1024 = "c" + "f" * 255  # 1024-bit modulus (not a real prime; pow() still works)
+
+    def test_parse_cgi_real_capture(self) -> None:
+        groups = tplink_vr.parse_cgi(self.PPP_CONNECTED)
+        assert 0 in groups and groups[0][0]["connectionStatus"] == "Connected"
+        assert groups[0][0]["_index"] == "2,1,1,0,0,0"
+        assert "token" not in groups  # [token]/[error] markers are not instances
+
+    def test_live_up_down_mobile(self) -> None:
+        up = tplink_vr.live_from_wan(tplink_vr.parse_cgi(self.PPP_CONNECTED))
+        assert up is not None and up.nbn_connected and up.connection_type == "NBN (PPPoE)"
+        assert not up.on_mobile
+        backup = tplink_vr.live_from_wan(tplink_vr.parse_cgi(self.ON_MOBILE))
+        assert backup is not None and backup.on_mobile and backup.mobile_up
+        assert not backup.nbn_connected
+        assert tplink_vr.live_from_wan({}) is None
+
+    def test_matches_routes_vr_not_archer(self) -> None:
+        vr = Fingerprint(
+            upnp_manufacturer="TP-Link",
+            upnp_model="Archer_VR1600v",
+            html="<script src='/js/encrypt.js'></script><script src='js/jquery.tpInput.js'>",
+        )
+        assert tplink_vr.TpLinkVr().matches(vr)
+        assert not tplink_archer.TpLinkArcher().matches(vr)  # the routing-bug fix
+        # a modern Archer stays with the LuCI driver, not this one
+        ax = Fingerprint(title="TP-Link Archer AX55")
+        assert tplink_archer.TpLinkArcher().matches(ax)
+        assert not tplink_vr.TpLinkVr().matches(ax)
+        assert driver_for(vr) is not None and driver_for(vr).id == "tplink_vr"
+
+    def _session(self, *, reject_logins: int = 0, body: str | None = None) -> MagicMock:
+        wan = body if body is not None else self.PPP_CONNECTED
+        attempts = [0]
+
+        def resp(text: str, status: int = 200) -> MagicMock:
+            r = MagicMock()
+            r.text, r.status_code = text, status
+            return r
+
+        def post(url: str, **_: object) -> MagicMock:
+            if url.endswith("/cgi/getParm"):
+                return resp(f'var ee="010001";var nn="{self.N1024}";')
+            if url.endswith("/cgi/login"):
+                attempts[0] += 1
+                return resp("[error]1", 401) if attempts[0] <= reject_logins else resp("[error]0")
+            if "/cgi?" in url:
+                return resp(wan)
+            return resp("[error]0")  # logout
+
+        s = MagicMock()
+        s.post.side_effect = post
+        return s
+
+    def test_read_end_to_end(self) -> None:
+        reading = tplink_vr.TpLinkVr().read("h", "admin", "pw", self._session())
+        assert reading.live is not None and reading.live.nbn_connected
+
+    def test_default_password_fallback(self) -> None:
+        # the user's own password is rejected once; the "admin" default then works
+        reading = tplink_vr.TpLinkVr().read(
+            "h", "admin", "wrongpass", self._session(reject_logins=1)
+        )
+        assert reading.live is not None and reading.live.nbn_connected
+
+    def test_errors(self) -> None:
+        with pytest.raises(LoginError):
+            tplink_vr.TpLinkVr().read("h", "admin", "pw", self._session(reject_logins=9))
+        s = MagicMock()
+        s.post.side_effect = niquests.ConnectionError("x")
+        with pytest.raises(UnreachableError):
+            tplink_vr.TpLinkVr().read("h", "admin", "pw", s)
 
 
 def test_lint_guard() -> None:

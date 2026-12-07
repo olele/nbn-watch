@@ -25,6 +25,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import re
 import secrets
 import sys
 from typing import Any
@@ -106,9 +107,21 @@ class TpLinkArcher(Driver):
         text = fp.text
         if "deco" in text:  # the Deco mesh range is app/cloud only — not this driver
             return False
+        # Older VR / DSL gateways speak the /cgi data model (see TpLinkVr), not
+        # this LuCI JSON login — leave those to that driver instead of grabbing
+        # every TP-Link box by brand alone.
+        old_cgi = "/cgi/login" in text or "jquery.tpinput" in text or "/js/encrypt.js" in text
+        if old_cgi:
+            return False
         branded = "tp-link" in text or "tplink" in text or "mercusys" in text
-        luci = "/cgi-bin/luci" in text or "stok=" in text or "tplinkcipher" in text
-        return branded or ("archer" in text and luci) or (luci and "webpages/login" in text)
+        luci = (
+            "/cgi-bin/luci" in text
+            or "stok=" in text
+            or "tplinkcipher" in text
+            or "webpages/login" in text
+        )
+        modern_model = bool(re.search(r"archer\s*(ax|c\d|gx|air)|\bax\d{2,4}\b", text))
+        return (branded or luci) and (luci or modern_model)
 
     def read(
         self, host: str, user: str, password: str, session: niquests.Session | None = None

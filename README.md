@@ -34,7 +34,8 @@ with real recovery times.
 |---|---|
 | Optus Smart Modem / Ultra WiFi Modem (Arcadyan HGW) | ✅ supported |
 | Telstra Smart Modem Gen 2 (Technicolor DJA0231) | 🧪 experimental — please test |
-| TP-Link Archer / VR (the web-UI login) | 🧪 experimental — please test |
+| TP-Link Archer (modern LuCI web UI, AX/C series) | 🧪 experimental — please test |
+| TP-Link Archer VR / DSL gateways (VR1600v etc., `/cgi`) | 🧪 experimental — please test |
 | Telstra Smart Modem Gen 3 / 4 | 🔜 recognised, needs a diagnostic capture |
 | Netgear, ASUS, Nest/Google Wifi, TP-Link Deco, … | 🔜 [help add yours](CONTRIBUTING.md) |
 
@@ -106,6 +107,9 @@ updates), `packaging/` (PyInstaller, AppImage, .deb, Omarchy widget).
 - TP-Link Archer login (RSA + AES over the LuCI web UI): implemented clean-room
   from public descriptions of the protocol; no code from GPL projects was reused.
   The crypto is pure Python (`nbn_watch/routers/_crypto.py`), with no new deps.
+- TP-Link Archer VR / DSL gateways (the `/cgi` data model): the status read was
+  reconstructed from a user's own diagnostic capture; the login is clean-room
+  from public descriptions of the `/cgi/getParm` RSA scheme.
 - Maps: [MapLibre](https://maplibre.org) and [OpenFreeMap](https://openfreemap.org),
   © OpenMapTiles, data © OpenStreetMap contributors.
 
